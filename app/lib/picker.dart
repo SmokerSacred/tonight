@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'kinds.dart';
 import 'logic.dart';
@@ -28,6 +29,29 @@ class _GamePickerState extends State<GamePicker> {
   List<Game>? _known;
   List<Game>? _from;
 
+  /// Tick every game named in what was copied. They can be unticked one by one after.
+  Future<void> _paste() async {
+    final go = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: const Text('Add a whole list'),
+              content: const Text('Copy a list of games from anywhere: a note, a message, or your trophy page on a site like PSNProfiles (open it in your browser, select all, copy). Then tap Paste.\n\nTonight never needs your password.'),
+              actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Paste'))],
+            ));
+    if (go != true) return;
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+    if (!mounted) return;
+    final (:found, :missed) = gamesIn(text, widget.store.byKey);
+    final have = widget.store.owned, fresh = {for (final e in found.entries) if (!have.contains(e.key)) e.key: e.value};
+    setState(() => chosen.addAll(fresh));
+    final words = found.isEmpty
+        ? 'No games found in what you copied.'
+        : fresh.isEmpty
+            ? 'You already have all of those.'
+            : 'Ticked ${fresh.length} ${fresh.length == 1 ? 'game' : 'games'}. Remove any that are wrong.${missed > 0 && missed <= found.length ? ' $missed not recognised, so search for ${missed == 1 ? 'that one' : 'those'}.' : ''}';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(words)));
+  }
+
   @override
   void dispose() {
     box.dispose();
@@ -52,7 +76,7 @@ class _GamePickerState extends State<GamePicker> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final q = norm(box.text), typed = box.text.trim(), have = widget.store.owned;
-    final shown = known.where((g) => !have.contains(g.k) && (typed.isEmpty || g.k.contains(q))).take(typed.isEmpty ? 90 : 30).toList();
+    final shown = (typed.isEmpty ? known : matching(typed, known)).where((g) => !have.contains(g.k)).take(typed.isEmpty ? 90 : 30).toList();
     void flip(String k, String name) => setState(() => chosen.remove(k) == null ? chosen[k] = name : null);
     return Column(children: [
       Expanded(
@@ -81,6 +105,7 @@ class _GamePickerState extends State<GamePicker> {
                             box.clear();
                           },
                           child: Text('Add "$typed" as typed'))),
+                if (typed.isEmpty) Align(alignment: Alignment.centerLeft, child: TextButton.icon(onPressed: _paste, icon: const Icon(Icons.content_paste, size: 20), label: const Text('Paste a list'))),
                 if (chosen.isNotEmpty)
                   Padding(padding: const EdgeInsets.only(top: 12), child: Wrap(spacing: 8, children: [for (final e in chosen.entries) InputChip(label: Text(e.value), onDeleted: () => flip(e.key, e.value), deleteButtonTooltipMessage: 'Remove')])),
                 if (widget.store.games.isEmpty)

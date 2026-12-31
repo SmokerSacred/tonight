@@ -20,7 +20,7 @@ void dailyCheck() => Workmanager().executeTask((_, _) async {
       if (news.isNotEmpty) await _init();
       for (final (game, verdict) in news) {
         final watched = store.wants.contains(game.k), price = store.prefs.shop.money(verdict.cost!);
-        final body = watched ? 'You are keeping an eye on this one.${verdict.call == Call.buy ? '' : ' Still over what you set.'}' : [?verdict.because, verdict.appeal ?? verdict.reason].join(' ');
+        final body = watched ? 'You are keeping an eye on this one.${verdict.call == Call.buy ? '' : ' It is over what you set, or has been cheaper before.'}' : [?verdict.because, verdict.appeal ?? verdict.reason].join(' ');
         await _notes.show(
             id: game.k.hashCode & 0x7fffffff,
             title: watched ? 'On sale: ${game.name}, $price' : 'Worth buying: ${game.name}, $price',
@@ -34,14 +34,14 @@ void dailyCheck() => Workmanager().executeTask((_, _) async {
       return true;
     });
 
-/// Check once a day in the background. Android picks the exact time.
+/// Check twice a day in the background. Android picks the exact time.
 Future<void> startDailyCheck() async {
   if (kIsWeb) return;
   await _init();
   await _notes.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission();
   await Workmanager().initialize(dailyCheck);
   await Workmanager().registerPeriodicTask('daily-prices', 'daily-prices',
-      frequency: const Duration(hours: 24),
+      frequency: const Duration(hours: 12),
       constraints: Constraints(networkType: NetworkType.connected),
       existingWorkPolicy: ExistingPeriodicWorkPolicy.update);
 }

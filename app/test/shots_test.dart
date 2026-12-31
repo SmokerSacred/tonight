@@ -17,6 +17,7 @@ import 'package:tonight/store.dart';
 void main() {
   final out = Platform.environment['SHOTS'];
   setUpAll(() async {
+    Store.cache = Directory.systemTemp.createTempSync('tonight-shots');
     final icons = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
     for (final (name, f) in [('Bricolage', File('assets/Bricolage.ttf')), ('MaterialIcons', icons)]) {
       await (FontLoader(name)..addFont(f.readAsBytes().then((b) => ByteData.sublistView(b)))).load();
@@ -68,6 +69,19 @@ void main() {
     await t.binding.handlePopRoute(); // the phone's own back button
     await t.pumpAndSettle();
     expect(find.text('What are you playing now?'), findsOneWidget);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (c) async => c.method == 'Clipboard.getData' ? {'text': '1. Hades II\nElden Ring™ PS4 & PS5\n42 Trophies'} : null);
+    await press('Paste a list');
+    await snap('0-paste');
+    await press('Paste');
+    expect(store.problem, null);
+    expect(find.byType(InputChip), findsNWidgets(2));
+    expect(find.textContaining('Ticked 2 games'), findsOneWidget);
+    for (var i = 0; i < 2; i++) {
+      await t.tap(find.byTooltip('Remove').first);
+      await t.pumpAndSettle();
+    }
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
     await t.enterText(find.byType(TextField).last, 'stardew valley');
     await t.pumpAndSettle();
     expect(find.bySemanticsLabel('Stardew Valley'), findsOneWidget); // on the list, but without ratings

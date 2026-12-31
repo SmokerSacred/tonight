@@ -1,8 +1,11 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'logic.dart';
 import 'look.dart';
+import 'sony.dart';
 import 'store.dart';
 
 class LookOutScreen extends StatelessWidget {
@@ -32,19 +35,32 @@ class _DealsScreenState extends State<DealsScreen> {
   bool looking = false;
   String? message;
 
-  Future<void> _lookUp() async {
+  /// The store's own matches, when none is exactly what was typed.
+  List<Game> remote = const [];
+
+  Future<void> _lookUp([String? name]) async {
+    final asked = (name ?? query).trim(), store = widget.store;
     setState(() {
       looking = true;
       message = null;
     });
     try {
-      final g = await findGame(query.trim(), widget.store);
+      if (name == null && store.byKey[norm(asked)]?.prices[store.prefs.main] == null) {
+        final found = await searchStore(asked, store.prefs.main);
+        if (!mounted || query.trim() != asked) return;
+        if (found.isNotEmpty && !found.any((g) => g.k == norm(asked))) {
+          setState(() => remote = found);
+          return;
+        }
+      }
+      final g = await findGame(asked, store);
       if (!mounted) return;
       g == null ? message = 'No game found with that name. Check the spelling.' : showGame(context, widget.store, g);
     } catch (_) {
       message = 'Could not look that up. Check your internet and try again.';
+    } finally {
+      if (mounted) setState(() => looking = false);
     }
-    if (mounted) setState(() => looking = false);
   }
 
   @override
@@ -56,16 +72,16 @@ class _DealsScreenState extends State<DealsScreen> {
   @override
   Widget build(BuildContext context) {
     final judged = widget.store.judged();
-    final q = norm(query);
     final search = query.trim().isNotEmpty;
     final shown = {...widget.store.wants, for (final e in widget.store.lookOut()) e.$1.k};
-    final list = search ? judged.where((e) => e.$1.k.contains(q)).toList() : judged.where((e) => !shown.contains(e.$1.k) && e.$1.onSale).toList();
+    final list = search ? [for (final g in matching(query, widget.store.byKey.values).take(30)) (g, widget.store.judgeOne(g))] : judged.where((e) => !shown.contains(e.$1.k) && e.$1.onSale).toList();
     final field = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       TextField(
         controller: box,
         onChanged: (v) => setState(() {
           query = v;
           message = null;
+          remote = const [];
         }),
         onSubmitted: (_) => search && !looking ? _lookUp() : null,
         textInputAction: TextInputAction.search,
@@ -82,6 +98,7 @@ class _DealsScreenState extends State<DealsScreen> {
                           box.clear();
                           query = '';
                           message = null;
+                          remote = const [];
                         }))
                 : null),
       ),
@@ -96,18 +113,20 @@ class _DealsScreenState extends State<DealsScreen> {
         title: 'Deals',
         intro: 'More from the sale that suits you.',
         top: field,
+        onTap: search ? (g) => looking ? null : _lookUp(g.name) : null,
         groups: search
-            ? [('Found', list.take(30).toList())]
-            : [('Worth buying now', list.where((e) => e.$2.call == Call.buy).take(40).toList()), ('Good, but over your limit', list.where((e) => e.$2.call == Call.wait).take(20).toList())]);
+            ? [('Found', list), ('In the PlayStation Store', [for (final g in remote) if (!list.any((e) => e.$1.k == g.k)) (g, widget.store.judgeOne(g))])]
+            : [('Worth buying now', list.where((e) => e.$2.call == Call.buy).take(40).toList()), ('Good, but not at this price', list.where((e) => e.$2.call == Call.wait).take(20).toList())]);
   }
 }
 
 class _Page extends StatelessWidget {
-  const _Page({required this.store, required this.title, required this.intro, required this.groups, this.top});
+  const _Page({required this.store, required this.title, required this.intro, required this.groups, this.top, this.onTap});
   final Store store;
   final String title, intro;
   final List<(String, List<Judged>)> groups;
   final Widget? top;
+  final void Function(Game)? onTap;
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
@@ -122,7 +141,7 @@ class _Page extends StatelessWidget {
       for (final (name, list) in groups)
         if (list.isNotEmpty) ...[
           () => Padding(padding: const EdgeInsets.only(top: 14, bottom: 4), child: Text(name, style: t.titleLarge)),
-          for (final e in list) () => GameRow(store, e),
+          for (final e in list) () => GameRow(store, e, onTap: onTap),
         ],
       if (store.games.isNotEmpty && groups.every((g) => g.$2.isEmpty)) () => Padding(padding: const EdgeInsets.only(top: 20), child: Text('Nothing here right now.', style: t.bodyLarge)),
     ];
@@ -136,38 +155,90 @@ class _Page extends StatelessWidget {
 }
 
 class GameRow extends StatelessWidget {
-  const GameRow(this.store, this.entry, {super.key});
+  const GameRow(this.store, this.entry, {this.onTap, super.key});
+  final void Function(Game)? onTap;
   final Store store;
   final Judged entry;
   @override
   Widget build(BuildContext context) {
     final (g, v) = entry;
+    final unknown = v.unknown;
     final t = Theme.of(context).textTheme;
     return InkWell(
-      onTap: () => showGame(context, store, g),
+      onTap: () => onTap == null ? showGame(context, store, g) : onTap!(g),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Cover(store.covers(g.k), g.name, width: 84, height: 84),
+          Cover([...store.covers(g.k), ?g.img], g.name, width: 84, height: 84),
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(g.name, style: t.titleMedium),
               const SizedBox(height: 2),
               Text.rich(TextSpan(children: [
-                TextSpan(text: v.call.word, style: TextStyle(color: v.call.color, fontWeight: FontWeight.w800)),
+                if (!unknown && !g.free) TextSpan(text: v.call.word, style: TextStyle(color: v.call.color, fontWeight: FontWeight.w800)),
+                if (g.free) TextSpan(text: 'Free to play', style: const TextStyle(fontWeight: FontWeight.w600)),
                 for (final (i, s) in store.prefs.stores.indexed)
-                  if (g.prices[s] case final x?) TextSpan(text: '  ${shops[s]!.money(x.now)}', style: i == 0 ? const TextStyle(fontWeight: FontWeight.w600) : const TextStyle(color: Shade.soft)),
+                  if (g.prices[s] case final x?) TextSpan(text: '${i == 0 && unknown ? '' : '  '}${shops[s]!.money(x.now)}', style: i == 0 ? const TextStyle(fontWeight: FontWeight.w600) : const TextStyle(color: Shade.soft)),
               ])),
               const SizedBox(height: 4),
               if (v.because != null) Text(v.because!, style: t.bodyMedium!.copyWith(fontWeight: FontWeight.w600)),
-              Text(v.appeal ?? v.reason, style: t.bodyMedium!.copyWith(color: Shade.soft), maxLines: 3, overflow: TextOverflow.ellipsis),
+              Text(unknown ? 'Tap to see if it suits you.' : v.appeal ?? v.reason, style: t.bodyMedium!.copyWith(color: Shade.soft), maxLines: 3, overflow: TextOverflow.ellipsis),
             ]),
           ),
         ]),
       ),
     );
   }
+}
+
+/// What a game has cost since the list began to keep track, as a line and a sentence.
+class PastPrices extends StatelessWidget {
+  const PastPrices(this.price, this.shop, {super.key});
+  final Price price;
+  final Shop shop;
+  @override
+  Widget build(BuildContext context) {
+    final past = price.history, low = price.lowest;
+    if (low == null) return const SizedBox();
+    final since = day(past.first.$1);
+    final words = past.length == 1
+        ? 'No change since $since.'
+        : price.now <= low.$2
+            ? 'The lowest since $since.'
+            : 'Was ${shop.money(low.$2)} on ${day(low.$1)}, the lowest since $since.${price.beenCheaper ? ' Worth waiting for.' : ''}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (past.length > 1) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: CustomPaint(size: const Size(double.infinity, 44), painter: _Steps(past))),
+        Text(words, style: Theme.of(context).textTheme.bodyMedium!.copyWith(color: price.beenCheaper ? Shade.wait : Shade.soft)),
+      ]),
+    );
+  }
+}
+
+/// A price holds until the next change, so the line goes in steps.
+class _Steps extends CustomPainter {
+  const _Steps(this.past);
+  final List<(DateTime, double)> past;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final start = past.first.$1, now = DateTime.now();
+    final days = max(1, now.difference(start).inDays);
+    final prices = past.map((e) => e.$2), top = prices.reduce(max), low = prices.reduce(min);
+    double y(double p) => 4 + (size.height - 8) * (top == low ? 0.5 : (top - p) / (top - low));
+    double x(DateTime d) => (size.width - 4) * (d.difference(start).inDays / days).clamp(0, 1);
+    final line = Path()..moveTo(0, y(past.first.$2));
+    for (final (i, e) in past.indexed) {
+      line.lineTo(x(e.$1), y(e.$2));
+      line.lineTo(i + 1 < past.length ? x(past[i + 1].$1) : size.width - 4, y(e.$2));
+    }
+    canvas.drawPath(line, Paint()..color = Shade.soft..style = PaintingStyle.stroke..strokeWidth = 2);
+    canvas.drawCircle(Offset(size.width - 4, y(past.last.$2)), 4, Paint()..color = Shade.lamp);
+  }
+
+  @override
+  bool shouldRepaint(_Steps old) => old.past != past;
 }
 
 Future<void> _open(BuildContext context, String url) async {
@@ -193,16 +264,16 @@ void showGame(BuildContext context, Store store, Game g) => showModalBottomSheet
               child: Row(children: [
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(p == null ? '${s.name}: price not known' : '${s.name}: ${s.money(p.now)}', style: t.titleMedium),
+                    Text(p == null ? '${s.name}: ${g.free ? 'free to play' : 'price not known'}' : '${s.name}: ${s.money(p.now)}', style: t.titleMedium),
                     if (p != null)
                       Text(
                           [
                             if (p.onSale) p.ends == null ? 'on sale, was ${s.money(p.was)}' : 'on sale until ${day(p.ends!)}, was ${s.money(p.was)}' else 'full price',
-                            if (p.low < p.now) 'has been ${s.money(p.low)}',
                             if (p.ps4) 'PS4 version',
                             if (code == v.store && code != store.prefs.main) 'about ${main.money(v.cost!)}${store.prefs.extra == null ? ' before' : ' with'} card costs',
                           ].join(', '),
                           style: t.bodyMedium!.copyWith(color: Shade.soft)),
+                    if (p != null) PastPrices(p, s),
                   ]),
                 ),
                 const SizedBox(width: 10),
@@ -220,7 +291,7 @@ void showGame(BuildContext context, Store store, Game g) => showModalBottomSheet
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(g.name, style: t.titleLarge),
-                    Text(v.cost == null && v.call == Call.wait ? 'Good fit' : v.call.word, style: t.headlineMedium!.copyWith(color: v.call.color, fontWeight: FontWeight.w800)),
+                    Text(v.unknown ? 'Not sure' : v.cost == null && v.call == Call.wait ? 'Good fit' : v.call.word, style: t.headlineMedium!.copyWith(color: v.unknown ? Shade.soft : v.call.color, fontWeight: FontWeight.w800)),
                   ]),
                 ),
               ]),
@@ -236,7 +307,8 @@ void showGame(BuildContext context, Store store, Game g) => showModalBottomSheet
               const SizedBox(height: 20),
               if (!store.owned.contains(g.k)) ...[
                 Wrap(spacing: 10, runSpacing: 10, children: [
-                  FilledButton.icon(onPressed: () => store.watch(g), icon: Icon(watching ? Icons.notifications_off_outlined : Icons.notifications_active_outlined, size: 20), label: Text(watching ? 'Stop watching' : 'Tell me when it is on sale')),
+                  if (!g.free)
+                    FilledButton.icon(onPressed: () => store.watch(g), icon: Icon(watching ? Icons.notifications_off_outlined : Icons.notifications_active_outlined, size: 20), label: Text(watching ? 'Stop watching' : 'Tell me when it is on sale')),
                   OutlinedButton(
                       onPressed: () {
                         store.addNamed([g.name], Tag.backlog);

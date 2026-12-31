@@ -29,7 +29,7 @@ Future<List<Game>> searchStore(String name, String store, {http.Client? client})
         : Price(now: sale ?? was, was: was, low: sale ?? was, url: 'https://store.playstation.com/en-$store/product/${p['id']}', ps4: !(p['platforms'] as List? ?? const []).contains('PS5'));
     final before = out[k]?.prices[store];
     if (out.containsKey(k) && (price == null || (before != null && before.now <= price.now))) continue;
-    out[k] = Game(k: k, name: title.replaceAll(RegExp('[™®©]'), '').trim(), img: out[k]?.img ?? art, prices: {store: ?price});
+    out[k] = Game(k: k, name: title.replaceAll(RegExp('[™®©]'), '').trim(), img: out[k]?.img ?? art, prices: {store: ?price}, free: price == null && (cost?['isFree'] == true || cost?['basePrice'] == 'Free'));
   }
   return out.values.toList();
 }

@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +9,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'logic.dart';
 import 'sony.dart';
 
+/// This version's number, kept in step with pubspec.yaml by a test.
+const build = 10;
+const pageUrl = 'https://github.com/SmokerSacred/tonight';
+const _latest = 'https://raw.githubusercontent.com/SmokerSacred/tonight/main/app/pubspec.yaml';
 const dataUrl = 'https://raw.githubusercontent.com/SmokerSacred/tonight-prices/main';
 
 /// What the phone has learned about a game itself: its name, cover, what kind of game it is, and live prices.
@@ -48,6 +54,16 @@ class Store extends ChangeNotifier {
   Energy energy = Energy.okay;
   String? problem;
 
+  /// A newer version of the app is out.
+  bool newer = false;
+
+  /// Where the downloaded lists are kept. They are only copies, so Android may clear them.
+  static Directory cache = Directory('${Directory.systemTemp.path}/price-list');
+  static File _file(String name) => File('${cache.path}/${name.replaceAll('/', '-')}');
+  static String? _saved(String name) => _file(name).existsSync() ? _file(name).readAsStringSync() : null;
+  Map<String, dynamic> _tags = {};
+  DateTime? _checked;
+
   static Future<Store> open() async {
     final disk = await SharedPreferences.getInstance();
     await disk.reload(); // the daily check runs separately and may have written since
@@ -58,9 +74,15 @@ class Store extends ChangeNotifier {
     final library = s._disk.getString('library');
     if (library != null) s.library = (jsonDecode(library) as Map<String, dynamic>).map((k, v) => MapEntry(k, Known.fromJson(v as Map<String, dynamic>)));
     s.energy = Energy.values.asNameMap()[s._disk.getString('energy')] ?? Energy.okay;
-    final about = s._disk.getString('games');
-    if (about != null) s._readData(about, {for (final r in shops.keys) if (s._disk.getString('prices-$r') case final p?) r: p});
-    s._disk.remove('data'); // the first version's list
+    for (final k in ['data', 'games', for (final r in shops.keys) 'prices-$r']) {
+      if (disk.containsKey(k)) await disk.remove(k); // earlier versions kept the lists here, which made every save slow
+    }
+    try {
+      if (_saved('games.json') case final about?) {
+        s._use(_readData(about, {for (final r in s.prefs.stores) if (_saved('regions/$r.json') case final p?) r: p}));
+        s._tags = jsonDecode(_saved('tags.json') ?? '{}') as Map<String, dynamic>;
+      }
+    } catch (_) {/* half written or cleared: it is downloaded again */}
     return s;
   }
 
@@ -98,48 +120,75 @@ class Store extends ChangeNotifier {
     return true;
   }
 
-  void _readData(String about, Map<String, String> stores) {
+  static ({List<Game> games, Map<String, String> updated, Map<String, double> rates}) _readData(String about, Map<String, String> stores) {
     final read = stores.map((r, body) => MapEntry(r, jsonDecode(body) as Map<String, dynamic>));
     final prices = <String, Map<String, Price>>{};
     read.forEach((r, j) => (j['prices'] as Map<String, dynamic>).forEach((k, p) => (prices[k] ??= {})[r] = Price.fromJson(p as Map<String, dynamic>)));
     final list = [for (final g in (jsonDecode(about) as Map<String, dynamic>)['games'] as List) Game.fromJson(g as Map<String, dynamic>, prices[(g as Map)['k']] ?? const {})];
-    final at = DateTime.tryParse('${read[prefs.main]?['updated']}');
-    games = list;
-    updated = at;
-    rates = {for (final e in read.entries) if (e.value['perDollar'] case final num x) e.key: x.toDouble()};
+    return (games: list, updated: read.map((r, j) => MapEntry(r, '${j['updated']}')), rates: {for (final e in read.entries) if (e.value['perDollar'] case final num x) e.key: x.toDouble()});
+  }
+
+  /// Off the screen's thread. On its own, because whatever is in scope here is sent along.
+  static Future<({List<Game> games, Map<String, String> updated, Map<String, double> rates})> _readApart(String about, Map<String, String> stores) => Isolate.run(() => _readData(about, stores));
+
+  void _use(({List<Game> games, Map<String, String> updated, Map<String, double> rates}) d) {
+    games = d.games;
+    updated = DateTime.tryParse('${d.updated[prefs.main]}');
+    rates = d.rates;
+  }
+
+  /// Coming back to the app after a while.
+  Future<void> refreshIfOld() async {
+    if (!loading && (_checked == null || DateTime.now().difference(_checked!).inHours >= 3)) await refresh();
   }
 
   Future<void> refresh([http.Client? client]) async {
     loading = true;
     problem = null;
-    notifyListeners();
+    super.notifyListeners(); // nothing to work out again yet
     try {
+      final fresh = <String, String>{}, tags = {..._tags};
+      // Only downloads what changed: the server is told which version is already here.
       Future<String> fetch(String path) async {
-        final r = await (client?.get ?? http.get)(Uri.parse('$dataUrl/$path')).timeout(const Duration(seconds: 40));
+        final had = _tags[path] == null ? null : _saved(path);
+        final r = await (client?.get ?? http.get)(Uri.parse('$dataUrl/$path'), headers: {if (had != null) 'if-none-match': _tags[path] as String}).timeout(const Duration(seconds: 40));
+        if (r.statusCode == 304 && had != null) return had;
         if (r.statusCode != 200) throw http.ClientException('Status ${r.statusCode}');
-        return utf8.decode(r.bodyBytes);
+        tags[path] = r.headers['etag'];
+        return fresh[path] = utf8.decode(r.bodyBytes);
       }
 
       final stores = [...prefs.stores];
       final [about, ...prices] = await Future.wait([fetch('games.json'), for (final r in stores) fetch('regions/$r.json')]);
-      final byStore = Map.fromIterables(stores, prices);
-      _readData(about, byStore);
-      await _disk.setString('games', about);
-      for (final r in shops.keys) {
-        byStore[r] == null ? await _disk.remove('prices-$r') : await _disk.setString('prices-$r', byStore[r]!);
+      if (fresh.isNotEmpty || games.isEmpty || stores.any((r) => rates[r] == null) || rates.length != stores.length) {
+        final byStore = Map.fromIterables(stores, prices);
+        _use(await _readApart(about, byStore));
+        try {
+          cache.createSync(recursive: true);
+          if (_file('tags.json').existsSync()) _file('tags.json').deleteSync(); // so a half finished save is never trusted
+          fresh.forEach((path, body) => _file(path).writeAsStringSync(body));
+          _file('tags.json').writeAsStringSync(jsonEncode(tags));
+          _tags = tags;
+        } catch (_) {/* storage full: the prices are still on screen */}
+        notifyListeners();
       }
-      notifyListeners();
-      await _checkWatched(client);
+      _checked = DateTime.now();
+      if (await _checkWatched(client)) notifyListeners();
+      try {
+        final r = await (client?.get ?? http.get)(Uri.parse(_latest)).timeout(const Duration(seconds: 15));
+        newer = (int.tryParse(RegExp(r'^version: .*\+(\d+)', multiLine: true).firstMatch(r.body)?[1] ?? '') ?? 0) > build;
+      } catch (_) {/* asked again next time */}
     } catch (_) {
       problem = games.isEmpty ? 'Could not get prices. Check your internet, then pull down to try again.' : 'Could not get new prices. Showing the last ones saved.';
     }
     loading = false;
-    notifyListeners();
+    super.notifyListeners();
   }
 
   /// Games they are keeping an eye on that the daily list has no price for: ask the store directly, at most once every 12 hours.
-  Future<void> _checkWatched(http.Client? client) async {
+  Future<bool> _checkWatched(http.Client? client) async {
     final now = DateTime.now();
+    var changed = false;
     for (final k in wants) {
       final had = library[k];
       final missing = [for (final r in prefs.stores) if (_listed[k]?.prices[r] == null) r];
@@ -150,11 +199,13 @@ class Store extends ChangeNotifier {
           if ((await searchStore(had.name!, r, client: client)).where((g) => g.k == k).firstOrNull?.prices[r] case final p?) prices[r] = p;
         }
         library[k] = had.copy(at: now, prices: prices);
+        changed = true;
       } catch (_) {
         break; // the store is not answering: keep what we had
       }
     }
-    await _saveLibrary();
+    if (changed) await _saveLibrary();
+    return changed;
   }
 
   Future<void> _saveLibrary() => _disk.setString('library', jsonEncode(library));
@@ -165,7 +216,7 @@ class Store extends ChangeNotifier {
   void setEnergy(Energy e) {
     energy = e;
     _disk.setString('energy', e.name);
-    notifyListeners();
+    super.notifyListeners(); // changes tonight's pick only
   }
 
   @override
@@ -188,7 +239,7 @@ class Store extends ChangeNotifier {
         ..._listed,
         for (final k in wants)
           if (library[k] case final x? when _listed[k] == null || x.prices.isNotEmpty)
-            k: Game(k: k, name: _listed[k]?.name ?? x.name ?? k, img: _listed[k]?.img ?? x.img, about: _listed[k]?.about, facts: _listed[k]?.facts ?? x.facts, prices: {...x.prices, ...?_listed[k]?.prices}),
+            k: Game(k: k, name: _listed[k]?.name ?? x.name ?? k, img: _listed[k]?.img ?? x.img, about: _listed[k]?.about, free: _listed[k]?.free ?? false, facts: _listed[k]?.facts ?? x.facts, prices: {...x.prices, ...?_listed[k]?.prices}),
       };
 
   Facts? factsOf(MyGame g) => byKey[norm(g.name)]?.facts ?? library[norm(g.name)]?.facts;
@@ -349,8 +400,9 @@ class Store extends ChangeNotifier {
 /// Everything there is to know about one game by name, whether or not it is on the daily list. Null when nothing matches.
 Future<Game?> findGame(String name, Store store, {http.Client? client}) async {
   final listed = store.byKey[norm(name)];
-  if (listed != null && listed.prices[store.prefs.main] != null) return listed;
-  final found = await searchStore(name, store.prefs.main, client: client);
+  final priced = listed?.prices[store.prefs.main] != null;
+  if (priced && listed!.facts != null) return listed;
+  final found = priced ? [listed!] : await searchStore(name, store.prefs.main, client: client);
   final k = norm(name);
   final hit = found.where((g) => g.k == k).firstOrNull ?? found.firstOrNull;
   Game? about;
@@ -359,7 +411,7 @@ Future<Game?> findGame(String name, Store store, {http.Client? client}) async {
   } catch (_) {/* the price alone is still worth showing */}
   if (hit == null) return about;
   final known = store.byKey[hit.k];
-  return Game(k: hit.k, name: known?.name ?? hit.name, img: known?.img ?? hit.img ?? about?.img, about: known?.about, facts: known?.facts ?? about?.facts, prices: {...hit.prices, ...?known?.prices});
+  return Game(k: hit.k, name: known?.name ?? hit.name, img: known?.img ?? hit.img ?? about?.img, about: known?.about, free: hit.free, facts: known?.facts ?? about?.facts, prices: {...hit.prices, ...?known?.prices});
 }
 
 /// Look up a game by name. Null when nothing matches; throws when offline. [exact] refuses near misses.

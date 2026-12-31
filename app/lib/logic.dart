@@ -43,22 +43,33 @@ const shops = {
 };
 
 class Price {
-  const Price({required this.now, required this.was, required this.low, required this.url, this.ends, this.ps4 = false});
+  const Price({required this.now, required this.was, required this.low, required this.url, this.ends, this.ps4 = false, this.h = const []});
   final double now, was, low;
   final String url;
   final DateTime? ends;
 
   /// The PS4 version. Plays on PS5, but without the PS5 upgrades.
   final bool ps4;
+
+  /// The days the price changed, oldest first, as [day, price].
+  final List<dynamic> h;
+  List<(DateTime, double)> get history => [for (final e in h) (DateTime.parse(e[0] as String), (e[1] as num).toDouble())];
+
+  /// The cheapest it has been since the list began to keep track.
+  (DateTime, double)? get lowest => history.fold(null, (a, b) => a == null || b.$2 < a.$2 ? b : a);
+
+  /// On sale, but it was clearly cheaper before.
+  bool get beenCheaper => lowest != null && now > lowest!.$2 * 1.25;
   bool get onSale => now < was;
-  Map<String, dynamic> toJson() => {'now': now, 'was': was, 'low': low, 'url': url, 'ends': ends?.toIso8601String(), 'ps4': ps4};
+  Map<String, dynamic> toJson() => {'now': now, 'was': was, 'low': low, 'url': url, 'ends': ends?.toIso8601String(), 'ps4': ps4, 'h': h};
   factory Price.fromJson(Map<String, dynamic> j) => Price(
       now: (j['now'] as num).toDouble(),
       was: (j['was'] as num).toDouble(),
       low: ((j['low'] ?? j['now']) as num).toDouble(),
       url: j['url'] as String,
       ends: DateTime.tryParse(j['ends'] as String? ?? ''),
-      ps4: j['ps4'] == true);
+      ps4: j['ps4'] == true,
+      h: j['h'] as List? ?? const []);
 }
 
 class Facts {
@@ -106,8 +117,11 @@ enum Wish {
 }
 
 class Game {
-  const Game({required this.k, required this.name, this.img, this.about, this.prices = const {}, this.facts});
+  const Game({required this.k, required this.name, this.img, this.about, this.prices = const {}, this.facts, this.free = false});
   final String k, name;
+
+  /// Free to play, so it has no price anywhere.
+  final bool free;
   final String? img, about;
 
   /// By store: 'us', 'in'...
@@ -119,6 +133,7 @@ class Game {
       name: (j['name'] as String).replaceAll(RegExp(r'\s*[|(]?\s*(for )?PS[45]( ?(&|and) ?PS[45])?\)?\s*$'), ''),
       img: j['img'] as String?,
       about: j['about'] as String?,
+      free: j['free'] == true,
       prices: prices,
       facts: Facts.fromJson(j['f'] as Map<String, dynamic>?));
 }
@@ -309,7 +324,10 @@ class Taste {
 enum Call { buy, wait, skip }
 
 class Verdict {
-  const Verdict(this.call, this.reason, {this.because, this.appeal, this.cost, this.store, this.later = false, this.score = 0});
+  const Verdict(this.call, this.reason, {this.because, this.appeal, this.cost, this.store, this.later = false, this.score = 0, this.unknown = false});
+
+  /// Nobody's ratings are known, so there is nothing to judge by.
+  final bool unknown;
   final Call call;
   final String reason;
 
@@ -376,13 +394,13 @@ Verdict judge(Game g, {required Taste taste, required Set<String> owned, require
   final later = f != null && prefs.last(f);
   Verdict skip(String why) => Verdict(Call.skip, why, cost: cost, store: store, later: later);
   if (!want) {
-    if (f == null) return skip('Not enough known about this one to say it is worth it.');
+    if (f == null) return Verdict(Call.skip, 'Not enough known about this one to say it is worth it.', cost: cost, store: store, unknown: true);
     if (prefs.never(f) case final k?) return skip('$k, which you asked never to see.');
     if (!taste.fits(f, g.k)) return skip('Not much like the games you enjoy.');
     if (!loved(f)) return skip('Your kind of game, but not a standout. There are better ones for your money.');
   }
   // Nearly every game goes on sale sooner or later, so full price is never a Buy.
-  final ok = cost != null && g.prices[store]!.onSale && cost <= ((want ? prefs.wantLimit ?? prefs.limit : prefs.limit) ?? double.infinity);
+  final ok = cost != null && g.prices[store]!.onSale && !g.prices[store]!.beenCheaper && cost <= ((want ? prefs.wantLimit ?? prefs.limit : prefs.limit) ?? double.infinity);
   final match = f == null ? 0.0 : taste.match(f, g.k);
   return Verdict(ok ? Call.buy : Call.wait, g.about ?? (f == null ? null : praise(f)) ?? 'You are keeping an eye on this one.',
       because: f == null ? null : taste.because(f, g.k), appeal: f == null ? null : taste.appeal(f), cost: cost, store: store, later: later, score: f == null ? 0 : standing(match, f));
@@ -418,6 +436,68 @@ List<(Game, Verdict)> varied(List<(Game, Verdict)> sorted, Taste taste, int coun
 
 /// 'far cry 4' and 'far cry primal' are one series.
 String seriesOf(String k) => k.split(' ').where((w) => w != 'a' && w != 'of').take(2).join(' ');
+
+/// Games whose name fits what was typed, best fit first: the start of the name, any part of it, its initials ('gta'), or else a small typo.
+List<Game> matching(String typed, Iterable<Game> games) {
+  final q = norm(typed), short = q.replaceAll(' ', '');
+  if (q.isEmpty) return const [];
+  int? fit(Game g) => g.k == q
+      ? 0
+      : g.k.startsWith(q)
+          ? 1
+          : short.length >= 2 && g.k.split(' ').map((w) => int.tryParse(w) == null ? w[0] : w).join().startsWith(short)
+              ? 2
+              : g.k.contains(q)
+                  ? 3
+                  : null;
+  List<Game> sorted(int? Function(Game) by) {
+    final hits = [for (final (i, g) in games.indexed) if (by(g) case final x?) (x, i, g)]..sort((a, b) => a.$1 != b.$1 ? a.$1.compareTo(b.$1) : a.$2.compareTo(b.$2));
+    return [for (final h in hits) h.$3];
+  }
+
+  final hits = sorted(fit);
+  if (hits.isNotEmpty || q.length < 4) return hits;
+  final slips = q.length < 8 ? 1 : 2;
+  return sorted((g) {
+    // As long as what was typed, so half a name can be misspelled too.
+    final d = [_slips(q, g.k, slips), if (g.k.length > q.length) _slips(q, g.k.substring(0, q.length), slips)].reduce(min);
+    return d <= slips ? d : null;
+  });
+}
+
+/// How many letters to add, drop or change to turn [a] into [b]. Gives up above [limit].
+int _slips(String a, String b, int limit) {
+  if ((a.length - b.length).abs() > limit) return limit + 1;
+  var row = List.generate(b.length + 1, (i) => i);
+  for (var i = 1; i <= a.length; i++) {
+    final next = [i];
+    for (var j = 1; j <= b.length; j++) {
+      next.add(min(min(next[j - 1], row[j]) + 1, row[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)));
+    }
+    if (next.reduce(min) > limit) return limit + 1;
+    row = next;
+  }
+  return row.last;
+}
+
+/// The games named in text copied from anywhere, one to a line or with commas, and how many lines were not games.
+({Map<String, String> found, int missed}) gamesIn(String text, Map<String, Game> known) {
+  final found = <String, String>{};
+  var missed = 0;
+  bool add(String s) {
+    final g = known[norm(s.replaceFirst(RegExp(r'^\s*(\d+[.)]|[-*•])\s+'), ''))];
+    if (g != null) found[g.k] = g.name;
+    return g != null;
+  }
+
+  for (final line in text.split(RegExp(r'[\n\r\t;]+'))) {
+    if (!line.contains(RegExp('[A-Za-z]')) || add(line)) continue;
+    for (final part in line.split(',')) {
+      if (!add(part)) missed++;
+    }
+  }
+  return (found: found, missed: missed);
+}
 
 String notifyKey(Game g, Verdict v) => '${g.k}@${v.cost?.toStringAsFixed(2)}';
 

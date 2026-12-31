@@ -183,4 +183,35 @@ void main() {
     expect(Prefs.fromJson({'limit': 20, 'indiaExtra': null}).stores, ['us', 'in'], reason: 'the second version had both');
     expect(Prefs.fromJson({'stores': ['gb', 'nowhere']}).stores, ['gb']);
   });
+
+  test('a list copied from anywhere', () {
+    final known = {for (final n in ['Hades', 'Celeste', 'Papers, Please', 'Elden Ring', 'Control']) norm(n): Game(k: norm(n), name: n)};
+    final r = gamesIn('1. Hades\r\n- Celeste\nPapers, Please\nELDEN RING™ PS4 & PS5\t100%\n12 of 40\nControl, Nothing Real\n', known);
+    expect(r.found.values, ['Hades', 'Celeste', 'Papers, Please', 'Elden Ring', 'Control']);
+    expect(r.missed, 2); // '12 of 40' and 'Nothing Real'
+    expect(gamesIn('', known).found, isEmpty);
+  });
+  test('a sale that was much cheaper before is worth waiting for', () {
+    Price p(double now, List<Object> h) => Price.fromJson({'now': now, 'was': 60, 'url': 'u', 'h': h});
+    expect(p(30, [['2026-12-30', 60], ['2027-02-01', 20], ['2027-03-01', 60], ['2027-04-01', 30]]).beenCheaper, true);
+    expect(p(22, [['2026-12-30', 20], ['2027-04-01', 22]]).beenCheaper, false);
+    expect(p(30, []).beenCheaper, false);
+    final kept = Price.fromJson(p(30, [['2026-12-30', 20], ['2027-04-01', 30]]).toJson());
+    expect(kept.lowest, (DateTime(2026, 12, 30), 20));
+    Call call(Price x) => judge(Game(k: 'a', name: 'A', prices: {'us': x}), taste: Taste.learn(const [], const {}), owned: {}, wants: {'a'}, prefs: const Prefs(), rates: {'us': 1}).call;
+    expect(call(kept), Call.wait);
+    expect(call(p(30, [['2026-12-30', 60], ['2027-04-01', 30]])), Call.buy);
+  });
+  test('search copes with initials, half names and typos', () {
+    final games = [for (final n in ['Elden Ring Nightreign', 'Elden Ring', 'Grand Theft Auto V', 'God of War', 'Ring Fit', 'Hades']) Game(k: norm(n), name: n)];
+    List<String> find(String q) => [for (final g in matching(q, games)) g.name];
+    expect(find('elden ring'), ['Elden Ring', 'Elden Ring Nightreign']);
+    expect(find('eldn ring'), ['Elden Ring', 'Elden Ring Nightreign']);
+    expect(find('gta'), ['Grand Theft Auto V']);
+    expect(find('gow'), ['God of War']);
+    expect(find('ring'), ['Ring Fit', 'Elden Ring Nightreign', 'Elden Ring']);
+    expect(find('hadse'), isEmpty);
+    expect(find('zzqqxx'), isEmpty);
+    expect(find('  '), isEmpty);
+  });
 }

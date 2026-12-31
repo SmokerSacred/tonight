@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:url_launcher/url_launcher.dart';
+
 import 'daily.dart';
 import 'look.dart';
 import 'my_games.dart';
@@ -31,10 +33,27 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int tab = 0;
+  late final AppLifecycleListener _back;
+
+  @override
+  void initState() {
+    super.initState();
+    _back = AppLifecycleListener(onResume: widget.store.refreshIfOld);
+  }
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: widget.store,
         builder: (context, _) => Scaffold(
+          persistentFooterButtons: widget.store.newer
+              ? [TextButton(onPressed: () => launchUrl(Uri.parse('$pageUrl/releases/latest/download/Tonight.apk'), mode: LaunchMode.externalApplication), child: const Text('A new version of Tonight is out. Download it'))]
+              : null,
           body: IndexedStack(index: tab, children: [TonightScreen(widget.store), LookOutScreen(widget.store), DealsScreen(widget.store), MyGamesScreen(widget.store)]),
           bottomNavigationBar: widget.store.mine.isEmpty && tab == 0 ? null : NavigationBar(selectedIndex: tab, onDestinationSelected: (i) => setState(() => tab = i), destinations: const [
             NavigationDestination(icon: Icon(Icons.sports_esports_outlined), selectedIcon: Icon(Icons.sports_esports), label: 'Tonight'),

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -19,7 +20,36 @@ String found(String name, String now) => jsonEncode({'data': {'universalSearch':
 MockClient list([String games = about]) => MockClient((r) async => http.Response(r.url.path.endsWith('games.json') ? games : prices, 200));
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({'state': state}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({'state': state});
+    Store.cache = Directory.systemTemp.createTempSync('tonight-test');
+  });
+  tearDown(() => Store.cache.deleteSync(recursive: true));
+
+  test('only downloads what changed, and says when a new version is out', () async {
+    var sent = 0, newest = 'version: 9.9.9+999';
+    final client = MockClient((r) async {
+      if (r.url.path.endsWith('pubspec.yaml')) return http.Response('name: tonight\n$newest\n', 200);
+      final tag = r.url.path.endsWith('games.json') ? 'g1' : 'p1';
+      if (r.headers['if-none-match'] == tag) return http.Response('', 304);
+      sent++;
+      return http.Response(tag == 'g1' ? about : prices, 200, headers: {'etag': tag});
+    });
+    await (await Store.open()).refresh(client);
+    expect(sent, 2);
+    final again = await Store.open();
+    expect(again.games, hasLength(2));
+    newest = 'version: 1.0.0+$build';
+    await again.refresh(client);
+    expect((sent, again.problem, again.newer, again.judged().single.$2.cost), (2, null, false, 5.99));
+    Store.cache.listSync().forEach((f) => f.deleteSync()); // Android cleared it
+    final cleared = await Store.open();
+    expect(cleared.games, isEmpty);
+    newest = 'version: 9.9.9+999';
+    await cleared.refresh(client);
+    expect((sent, cleared.games.length, cleared.newer), (4, 2, true));
+  });
+  test('the app knows its own version', () => expect(File('pubspec.yaml').readAsStringSync(), contains('+$build\n')));
 
   test('tags survive a restart', () async {
     final a = await Store.open();

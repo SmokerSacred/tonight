@@ -45,6 +45,7 @@ ThemeData theme() {
       bodyMedium: base.textTheme.bodyMedium!.copyWith(fontSize: 15, height: 1.4),
     ),
     navigationBarTheme: const NavigationBarThemeData(backgroundColor: Shade.raised, indicatorColor: Shade.line),
+    dialogTheme: const DialogThemeData(backgroundColor: Shade.raised),
     bottomSheetTheme: const BottomSheetThemeData(backgroundColor: Shade.raised, showDragHandle: true),
     filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(minimumSize: const Size(48, 48))),
     outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48), foregroundColor: Shade.text)),
