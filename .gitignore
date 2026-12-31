@@ -1,0 +1,5 @@
+keys/
+prices/
+*.apk
+.playwright-mcp/
+my-backup.json
